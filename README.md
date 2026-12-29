@@ -1,28 +1,70 @@
 # Commit Guard
 
-A small safety check that runs automatically before every `git commit`.
+Commit Guard is a small Windows tool that runs before every `git commit`. It shows which files are about to be committed, stops when something looks like a secret, and asks for confirmation when something looks unnecessary. It never edits, deletes, or stages files, and it never prints secret values.
 
-It shows you the files that are about to be committed, stops when something looks like a secret, and asks for confirmation when something looks unnecessary. It never edits, deletes, or stages files for you.
+## The problem
 
-## Setup (once per clone)
+Git commits only the files that are staged, not everything in the folder. Beginners can think they are committing one file, while an `.env` file, an API token, `node_modules/`, or a log file is also staged. Git does not warn about this, so the secret or extra file can end up in the project's history.
 
-You need:
+Commit Guard focuses on that moment before the commit: the beginner is not sure which files will be included, or whether one of them contains something private.
+
+## Your tool
+
+Commit Guard is a pre-commit hook for Windows. Before Git creates a commit, it:
+
+- lists the staged files that will actually be committed, and says how many unstaged or untracked files will be left out;
+- stops (`STOP`) when a staged file looks like a real secret, such as `.env`, a private key, or a GitHub token;
+- asks `y/N` (`CHECK`) when a staged file looks unnecessary or suspicious, such as `node_modules/`, a log file, a file over 1 MB, or an ambiguous `password = "..."` assignment;
+- lets clean commits pass.
+
+It checks only the staged snapshot, and uses only built-in Node.js features, so there are no npm packages to install.
+
+## How to run it
+
+### What you need
 
 - Windows with Git for Windows
-- Node.js 18 or newer (check with `node --version`). The guard uses only built-in Node.js features, so there are no npm packages to install.
+- Node.js 18 or newer (check with `node --version`)
 
-Then:
+### Download and set up
 
-1. Double-click `setup.cmd` in this folder, or run `.\setup.cmd` from a terminal.
-2. Setup checks that Node.js is available and points Git's `core.hooksPath` setting at `.githooks` for this repository only.
-3. If this repository already uses a different hooks folder, setup shows it and asks before changing anything.
+1. Clone the repository and enter its folder:
 
-After setup, commit normally:
+   ```text
+   git clone https://github.com/AkshayRaiCSE/sosc-challenge-2.git
+   cd sosc-challenge-2
+   ```
 
-```text
-git add README.md
-git commit -m "Update README"
-```
+   If you downloaded the repository as a ZIP instead, extract it, open a terminal in that folder, and continue with step 2.
+
+2. Enable the guard in this clone. Double-click `setup.cmd`, or run `.\setup.cmd` from PowerShell or Command Prompt.
+
+   Setup checks that Node.js is available and points Git's `core.hooksPath` setting at `.githooks` for this repository only. If the repository already uses a different hooks folder, setup shows it and asks before changing anything.
+
+3. Commit normally. The guard runs before each commit:
+
+   ```text
+   git add README.md
+   git commit -m "Update README"
+   ```
+
+   For a quick clean test, create a new file instead:
+
+   ```text
+   echo Hello > hello.txt
+   git add hello.txt
+   git commit -m "Test commit guard"
+   ```
+
+   The guard should list `hello.txt`, say `No problems found. Continuing commit.`, and allow the commit. You can remove `hello.txt` afterward with `git rm hello.txt` and commit again.
+
+4. Optional: run the automated tests. They use temporary repositories and fake secrets, so they do not touch your commits:
+
+   ```text
+   node --test tools/commit-guard.test.js
+   ```
+
+   All 22 tests should pass.
 
 Git hooks are local settings, so run `setup.cmd` once after every fresh clone.
 
