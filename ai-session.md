@@ -612,7 +612,7 @@ Patterns:
 - Google API key: `/\bAIza[0-9A-Za-z_-]{35}\b/`.
 - npm token: `/\bnpm_[A-Za-z0-9]{36}\b/`.
 - GitLab PAT: `/\bglpat-[A-Za-z0-9_-]{20,}\b/`.
-- OpenAI: `/\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/` but classic `sk-` may overlap Stripe `sk_live_` (underscore not in char class? char class has _, so `sk_live_...` would match generic `sk-`? No, prefix needs `sk-`, Stripe is `sk_live_`, no hyphen. fine). `sk-ant-` Anthropic: `/\bsk-ant-[A-Za-z0-9_-]{20,}\b/`. Generic `sk-` covers sk-ant and sk-proj. But false positives like "sk-this-is-a-long-identifier" maybe minimal. Label "OpenAI-style secret key".
+- OpenAI: `/\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/` but classic `sk-` may overlap Stripe `sk_live_` (underscore not in char class? char class has _, so `sk_live_...` would match generic `sk-`? No, prefix needs `sk-`, Stripe is `sk_live_`, no hyphen. fine). `sk-ant-` Anthropic: `/\bsk-ant-[A-Za-z0-9_-]{20,}\b/`. Generic `sk-` covers sk-ant and sk-proj. But false positives like "REMOVED" maybe minimal. Label "OpenAI-style secret key".
 - PyPI token: `/\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\b/` maybe.
 - Discord bot tokens? complex pattern, skip.
 - Twilio? `SK` + 32 hex without boundary labels; skip.
@@ -654,7 +654,7 @@ We need extract value for placeholder check. Simpler check the full match for pl
 STOP findings:
 - Sensitive filename: STOP. Even if e.g. `.env` contains no secrets, still STOP by design; explicit bypass.
 - Content high-confidence: STOP. Should we ignore lines flagged with `# pragma: allowlist secret` or similar? Could support inline `guard: allow`? Not planned. No.
-- Example files `.env.example`: name exempt, content scanned for real tokens. A fake token like `ghp_xxxxxxxx...` would match STOP regex if pattern only alnum and length >=36; e.g. `ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` matches, causing false STOP. Placeholder filter for STOP? High-confidence token patterns with obvious placeholders should not trigger: all same char repeated, contains `xxxx`, `example`, `your`, `placeholder`, `dummy`, `fake`, `test`, `000000`, `123456`? Need avoid false positives in docs and .env.example. We can apply `isObviousPlaceholderToken(match)` to high-confidence token patterns too: lowercase; if contains `example`, `placeholder`, `your`, `dummy`, `fake`, `xxxx`, `000000`, or has a run of same char length >= 8 (e.g. `xxxxxxxx`), or match after prefix has low unique chars (<=2) -> ignore. But a real token could contain "fake" by chance? low probability. This improves usability. But test fixture with fake token assembled as `ghp_` + random-like base36 might not include placeholder and trigger. In tests construct fake tokens using e.g. "ghp_" + "A1b2C3d4..." enough entropy. Guard won't be active in repo while working unless we run setup, but when future commits include test file, if fixture tokens are literal, guard would stop. Tests should assemble tokens at runtime with pieces, or mark? We'll assemble via `makeToken(prefix, seed)` in test code so source doesn't contain full token; e.g. `const token = 'gh' + 'p_' + 'Ab3'.repeat(12)`. Regex pattern literal in guard source? e.g. `/\bgh[pousr]_[A-Za-z0-9]{36,}\b/` does NOT itself match token because regex has brackets, so fine. Test file: if using pieces, no match. README examples use `ghp_...` placeholders maybe regex might match? `ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` would be ignored by placeholder filter, but avoid full pattern anyway.
+- Example files `.env.example`: name exempt, content scanned for real tokens. A fake token like `ghp_xxxxxxxx...` would match STOP regex if pattern only alnum and length >=36; e.g. `REMOVED` matches, causing false STOP. Placeholder filter for STOP? High-confidence token patterns with obvious placeholders should not trigger: all same char repeated, contains `xxxx`, `example`, `your`, `placeholder`, `dummy`, `fake`, `test`, `000000`, `123456`? Need avoid false positives in docs and .env.example. We can apply `isObviousPlaceholderToken(match)` to high-confidence token patterns too: lowercase; if contains `example`, `placeholder`, `your`, `dummy`, `fake`, `xxxx`, `000000`, or has a run of same char length >= 8 (e.g. `xxxxxxxx`), or match after prefix has low unique chars (<=2) -> ignore. But a real token could contain "fake" by chance? low probability. This improves usability. But test fixture with fake token assembled as `ghp_` + random-like base36 might not include placeholder and trigger. In tests construct fake tokens using e.g. "ghp_" + "A1b2C3d4..." enough entropy. Guard won't be active in repo while working unless we run setup, but when future commits include test file, if fixture tokens are literal, guard would stop. Tests should assemble tokens at runtime with pieces, or mark? We'll assemble via `makeToken(prefix, seed)` in test code so source doesn't contain full token; e.g. `const token = 'gh' + 'p_' + 'Ab3'.repeat(12)`. Regex pattern literal in guard source? e.g. `/\bgh[pousr]_[A-Za-z0-9]{36,}\b/` does NOT itself match token because regex has brackets, so fine. Test file: if using pieces, no match. README examples use `ghp_...` placeholders maybe regex might match? `REMOVED` would be ignored by placeholder filter, but avoid full pattern anyway.
   - Private key header in guard source regex escaped, no actual header. Test builds `'-----BEGIN ' + 'RSA PRIVATE KEY-----'`. README maybe mentions "private key blocks" without header. Good.
 - Patterns label without revealing secret.
 
@@ -956,8 +956,8 @@ function looksLikePlaceholderValue(value) {
   return false;
 }
 ```
-For stop rule match, need get matched substring. Use `line.match(rule.regex)`; if match and !isPlaceholderToken(match[0]) -> record. For private key header, match contains "PRIVATE KEY" no placeholder stuff -> record. For tokens with e.g. `ghp_xxxxxxxx...`, regex matches and placeholder catches `xxxx`/repeated. For `ghp_123456789012345678901234567890123456`, not placeholder by our filter (no repeat run, no xxxx) -> STOP, good (test fixture maybe use sequential digits? It's a fake GitHub token pattern; guard would stop if literal in test file). We'll assemble at runtime anyway.
-- AWS key `AKIAIOSFODNN7EXAMPLE` is AWS docs example, contains EXAMPLE -> ignored. Good.
+For stop rule match, need get matched substring. Use `line.match(rule.regex)`; if match and !isPlaceholderToken(match[0]) -> record. For private key header, match contains "PRIVATE KEY" no placeholder stuff -> record. For tokens with e.g. `ghp_xxxxxxxx...`, regex matches and placeholder catches `xxxx`/repeated. For `REMOVED`, not placeholder by our filter (no repeat run, no xxxx) -> STOP, good (test fixture maybe use sequential digits? It's a fake GitHub token pattern; guard would stop if literal in test file). We'll assemble at runtime anyway.
+- AWS key `REMOVED` is AWS docs example, contains EXAMPLE -> ignored. Good.
 - OpenAI `sk-proj-example...` ignored.
 - Google `AIzaSy...` real-looking.
 
@@ -5607,17 +5607,17 @@ echo # Demo> README.md
 ```
 cmd parses `echo` arguments `# Demo` then redirection. Actually `Demo>` attaches `>` to Demo as redirection operator, so content "# Demo" and redirects. Fine.
 - `.env`: `echo APP_PASSWORD=this-is-not-a-real-password> .env`. `=` safe. Trailing `>` okay.
-- Fake token generation in cmd: Harder. Need construct fake GitHub-style token without having a real-looking token literal in commands? It's fake in temp demo, no risk; but if the guard doesn't run? We can simply generate token with cmd string manipulation. User copying a fake token literal is fine since it's clearly dummy, but could be copied in chat. We can write something like `ghp_` plus 36 characters. We need ensure it matches regex and doesn't get filtered as placeholder. Don't use all x's or word example/test/fake. Use e.g. `gh` + `p_` + repeated sequence `Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE`? Let's count 36 chars exactly. However commands containing token text might get flagged by guard only when staged in demo; that's intended. Even if literal is visible it's a fake. Could construct with cmd `set "FAKE_TOKEN=ghp_Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6"`; count after ghp_: need exact 36. Let's count carefully. Could avoid manual count by generating in cmd with a loop, but more complex. Or write code file with a string generated from parts, e.g. `demo.js` content line:
+- Fake token generation in cmd: Harder. Need construct fake GitHub-style token without having a real-looking token literal in commands? It's fake in temp demo, no risk; but if the guard doesn't run? We can simply generate token with cmd string manipulation. User copying a fake token literal is fine since it's clearly dummy, but could be copied in chat. We can write something like `ghp_` plus 36 characters. We need ensure it matches regex and doesn't get filtered as placeholder. Don't use all x's or word example/test/fake. Use e.g. `gh` + `p_` + repeated sequence `Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE`? Let's count 36 chars exactly. However commands containing token text might get flagged by guard only when staged in demo; that's intended. Even if literal is visible it's a fake. Could construct with cmd `set "FAKE_TOKEN=REMOVED"`; count after ghp_: need exact 36. Let's count carefully. Could avoid manual count by generating in cmd with a loop, but more complex. Or write code file with a string generated from parts, e.g. `demo.js` content line:
 ```
 const token = "ghp_" + "Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6";
 ```
 Does the guard detect a token split across `+`? No! The staged file content must contain a contiguous token to trigger. So need actual contiguous token in file. Could use a here-doc via multiple echo lines; cmd doesn't have heredoc. Use `echo const token = "ghp_...";> config.js`; cmd treats `"` fine and semicolon fine. Let's count token accurately.
 
 Regex: `\bgh[pousr]_[A-Za-z0-9]{36,}\b`; need ghp_ + at least 36 alnum. Use 40 chars perhaps. We can generate 40-char body manually in repeating 4-char groups:
-`Ab3d` `E6gH` `9jK2` `mN5p` `Q8rS` `1tU4` `vW7x` `Y0zQ` `2wE4` `rT6y` = 10 groups * 4 = 40. Token = `ghp_Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6y`. Does it contain placeholder words? "fake"? no. "example"? no. "xxxx"? no. Repeat runs? no. Dotted? no. Good. It has Y0zQ etc mixed. Regex matches 40. We can use that in commands. Fake token in temp only; if user accidentally commits with --no-verify no real harm. Good.
+`Ab3d` `E6gH` `9jK2` `mN5p` `Q8rS` `1tU4` `vW7x` `Y0zQ` `2wE4` `rT6y` = 10 groups * 4 = 40. Token = `REMOVED`. Does it contain placeholder words? "fake"? no. "example"? no. "xxxx"? no. Repeat runs? no. Dotted? no. Good. It has Y0zQ etc mixed. Regex matches 40. We can use that in commands. Fake token in temp only; if user accidentally commits with --no-verify no real harm. Good.
 - config.js line:
 ```
-echo const token = "ghp_Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6y";> config.js
+echo const token = "REMOVED";> config.js
 ```
 In cmd, semicolon and quotes are passed to echo; fine. `"` are literal (echo prints them). `>` redirects. Good. Generic assignment rule also matches `token = "..."` but stop rule on GitHub token takes precedence (both may be found? audit scan returns stop and check; main has stops so STOP; output may show both groups? Since scanText would produce check generic-assignment and stop github-token; report would show STOP and CHECK groups. That's okay though README example just STOP. Actually `const token = "ghp_..."` will trigger both STOP token and CHECK possible hard-coded secret. Main uses hasStops and stops; output includes both STOP and CHECK groups. In tests, token line was `const x = ...` to isolate. For demo, to keep output focused on STOP, use `const value = "ghp_...";` so key isn't token/password. Let's use `const value = "ghp_..."`; no generic. Good.
 - Test 4 node_modules:
@@ -5719,7 +5719,7 @@ Now `.env` stays on disk. `git status --short` shows `?? .env`. Good.
 
 **Test 3 fake token**
 ```
-echo const value = "ghp_Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6y";> config.js
+echo const value = "REMOVED";> config.js
 git add config.js
 git commit -m "Blocked token"
 ```
@@ -5893,7 +5893,7 @@ git restore --staged .env
 This token below is completely fake and generated only for this test:
 
 ```bat
-echo const value = "ghp_Ab3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zQ2wE4rT6y";> config.js
+echo const value = "REMOVED";> config.js
 git add config.js
 git commit -m "Blocked token"
 ```
