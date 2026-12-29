@@ -64,7 +64,7 @@ It checks only the staged snapshot, and uses only built-in Node.js features, so 
    node --test tools/commit-guard.test.js
    ```
 
-   All 26 tests should pass.
+   All 27 tests should pass.
 
 Git hooks are local settings, so run `setup.cmd` once after every fresh clone.
 
@@ -151,7 +151,7 @@ This removes the file from the commit but leaves your copy in the folder. To sto
 git commit --no-verify
 ```
 
-`--no-verify` skips every check for that commit. Do not use it for a real secret.
+`--no-verify` skips every check for that commit. If you bypass the guard with `--no-verify`, none of these checks run and you will not get another warning. Do not use it for a real secret.
 
 The `CHECK` question prompt works in PowerShell and Command Prompt. If Git runs without a terminal where it can ask a question (for example, some GUI clients), `CHECK` stops safely instead of hanging. Run the commit from PowerShell or Command Prompt to answer the prompt, or use the `COMMIT_GUARD_ANSWER` setting below.
 

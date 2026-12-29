@@ -95,6 +95,13 @@ function combined(result) {
   return `${result.stdout}\n${result.stderr}`;
 }
 
+function assertBypassWarning(output) {
+  assert.match(
+    output,
+    /If you bypass the guard with --no-verify, none of these checks run and you will not get another warning\.\nDo not use it for a real secret\./,
+  );
+}
+
 function setupCopy(repo, t) {
   write(repo, 'tools/setup.js', fs.readFileSync(SETUP_PATH, 'utf8'));
   write(repo, '.githooks/pre-commit', fs.readFileSync(path.join(REPO_ROOT, '.githooks', 'pre-commit'), 'utf8'));
@@ -340,6 +347,18 @@ test('renderReport describes what is not included in the commit', () => {
 // Integration tests: the real CLI and the real Git hook
 // ---------------------------------------------------------------------------
 
+test('--help shows the bypass warning', () => {
+  const result = spawnSync(process.execPath, [GUARD_PATH, '--help'], {
+    encoding: 'utf8',
+    env: cleanEnv(),
+    windowsHide: true,
+  });
+
+  assert.equal(result.status, 0, combined(result));
+  assert.match(result.stdout, /node tools\/commit-guard\.js --help/);
+  assertBypassWarning(result.stdout);
+});
+
 test('a clean commit is allowed and the installed hook lets it through', (t) => {
   const repo = initRepo(t);
   write(repo, 'README.md', '# Demo\n');
@@ -370,6 +389,7 @@ test('an .env file stops the commit, and untracked secrets are never inspected o
   assert.match(output, /STOP  Sensitive files/);
   assert.match(output, /\.env - environment file may contain secrets/);
   assert.match(output, /Commit stopped\. Nothing was committed\./);
+  assertBypassWarning(output);
   assert.match(output, /Only staged files are checked\. Not included in this commit: 1 untracked file\./);
   assert.ok(!output.includes('leak.txt'), 'untracked files should not be listed as staged or flagged');
   assert.ok(!output.includes(blockedValue), 'file contents should not be echoed');
@@ -413,6 +433,7 @@ test('CHECK findings stop when no terminal is available, cancel on n, and contin
   assert.match(noTerminalOutput, /node_modules\/pkg\/index\.js - inside node_modules\/ \(dependency folder\)/);
   assert.match(noTerminalOutput, /debug\.log - log file/);
   assert.match(noTerminalOutput, /terminal cannot ask/);
+  assertBypassWarning(noTerminalOutput);
   assert.equal(commitCount(repo), 0);
 
   const declined = commit(repo, 'with junk', { env: { COMMIT_GUARD_ANSWER: 'n' } });
@@ -420,6 +441,7 @@ test('CHECK findings stop when no terminal is available, cancel on n, and contin
   assert.notEqual(declined.status, 0);
   assert.match(declinedOutput, /Commit anyway\? \[y\/N\] n \(from COMMIT_GUARD_ANSWER\)/);
   assert.match(declinedOutput, /Commit cancelled\. Nothing was committed\./);
+  assertBypassWarning(declinedOutput);
   assert.equal(commitCount(repo), 0);
 
   const accepted = commit(repo, 'with junk', { env: { COMMIT_GUARD_ANSWER: 'y' } });
@@ -427,6 +449,7 @@ test('CHECK findings stop when no terminal is available, cancel on n, and contin
   assert.equal(accepted.status, 0, acceptedOutput);
   assert.match(acceptedOutput, /Commit anyway\? \[y\/N\] y \(from COMMIT_GUARD_ANSWER\)/);
   assert.match(acceptedOutput, /Warnings accepted\. Continuing commit\./);
+  assert.ok(!/If you bypass the guard/.test(acceptedOutput), 'accepted warnings should not show the bypass text');
   assert.equal(commitCount(repo), 1);
 });
 

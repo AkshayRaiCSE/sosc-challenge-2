@@ -859,6 +859,9 @@ function askYesNo(question, { env = process.env, out = process.stdout, platform 
 // Main
 // ---------------------------------------------------------------------------
 
+const BYPASS_WARNING = 'If you bypass the guard with --no-verify, none of these checks run and you will not get another warning.\n'
+  + 'Do not use it for a real secret.\n';
+
 const HELP = `Commit guard checks the files staged for the current Git commit.
 
 Usage:
@@ -868,7 +871,7 @@ Usage:
 Git runs this automatically before every commit after setup.cmd has been run.
 STOP findings always stop the commit. CHECK findings ask for confirmation.
 To skip the guard for one commit, run: git commit --no-verify
-`;
+${BYPASS_WARNING}`;
 
 async function main(argv = process.argv.slice(2), options = {}) {
   if (argv.includes('--help') || argv.includes('-h')) {
@@ -899,7 +902,8 @@ async function main(argv = process.argv.slice(2), options = {}) {
     process.stdout.write(
       '\nCommit stopped. Nothing was committed.\n'
       + 'Fix: unstage unwanted files with "git restore --staged <file>", or remove the secret, save the file, and stage it again with "git add <file>".\n'
-      + 'If you are sure this is safe, bypass the guard with: git commit --no-verify\n',
+      + 'If you are sure this is safe, bypass the guard with: git commit --no-verify\n'
+      + BYPASS_WARNING,
     );
     return 1;
   }
@@ -915,13 +919,15 @@ async function main(argv = process.argv.slice(2), options = {}) {
     if (answer === false) {
       process.stdout.write(
         '\nCommit cancelled. Nothing was committed.\n'
-        + 'Fix the flagged files, then commit again. To bypass the guard: git commit --no-verify\n',
+        + 'Fix the flagged files, then commit again. To bypass the guard: git commit --no-verify\n'
+        + BYPASS_WARNING,
       );
       return 1;
     }
     process.stdout.write(
       '\nCommit stopped: these warnings need your confirmation, but this terminal cannot ask.\n'
-      + 'Nothing was committed. Fix the flagged files, or use git commit --no-verify.\n',
+      + 'Nothing was committed. Fix the flagged files, or use git commit --no-verify.\n'
+      + BYPASS_WARNING,
     );
     return 1;
   }
