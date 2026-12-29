@@ -35,7 +35,7 @@ It checks only the staged snapshot, and uses only built-in Node.js features, so 
    cd sosc-challenge-2
    ```
 
-   If you downloaded the repository as a ZIP instead, extract it, open a terminal in that folder, and continue with step 2.
+   If you downloaded the repository as a ZIP instead, extract it, open a terminal in that folder, run `git init`, and then continue with step 2. A ZIP download does not include the `.git` folder, so without `git init` it is not a Git repository.
 
 2. Enable the guard in this clone. Double-click `setup.cmd`, or run `.\setup.cmd` from PowerShell or Command Prompt.
 
@@ -64,7 +64,7 @@ It checks only the staged snapshot, and uses only built-in Node.js features, so 
    node --test tools/commit-guard.test.js
    ```
 
-   All 22 tests should pass.
+   All 26 tests should pass.
 
 Git hooks are local settings, so run `setup.cmd` once after every fresh clone.
 
@@ -112,12 +112,12 @@ The `Will be committed:` list shows every staged file for normal-sized commits. 
 
 ### STOP: looks like a secret
 
-The commit does not happen.
+The commit does not happen. A `STOP` always wins over a `CHECK`: if a junk or large file also contains a secret, the commit is blocked and the `y/N` prompt is not offered.
 
-- **Sensitive file names:** `.env` and `.env.local`-style files, `.envrc`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `credentials.json` / `.yml` / `.yaml`, `secrets.json` / `.yml` / `.yaml`, private key and certificate store files (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.kdbx`, `.secret`), SSH private keys (`id_rsa`, `id_ed25519`, and similar), service-account key files, and client-secret JSON files.
-- **Secret patterns in file contents:** private key blocks, GitHub tokens, AWS access key IDs, Slack tokens, Stripe live secret keys, Google API keys, npm tokens, GitLab tokens, Anthropic and OpenAI-style API keys, SendGrid keys, and PyPI tokens.
+- **Sensitive file names:** environment files such as `.env`, `.env.local`, `abc.env`, and `prod.env.local`; `.envrc`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `credentials.json` / `.yml` / `.yaml`, `secrets.json` / `.yml` / `.yaml`, private key and certificate store files (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.kdbx`, `.secret`), SSH private keys (`id_rsa`, `id_ed25519`, and similar), service-account key files, and client-secret JSON files.
+- **Secret patterns in file contents:** private key blocks, GitHub tokens, AWS access key IDs, Slack tokens, Stripe live secret keys, Google API keys, npm tokens, GitLab tokens, Anthropic and OpenAI-style API keys, SendGrid keys, and PyPI tokens. Every staged file is checked, including junk files, large files, and binary files.
 
-Safe example files such as `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` are allowed by name, and public keys such as `id_rsa.pub` are allowed. Their contents are still checked for real-looking tokens.
+Safe example files such as `.env.example`, `abc.env.sample`, `prod.env.template`, and `.env.dist` are allowed by name, and public keys such as `id_rsa.pub` are allowed. Their contents are still checked for real-looking tokens.
 
 Obvious placeholders (for example, values containing `example`, `changeme`, `your_`, or `xxxx`) are ignored so documentation and sample files do not trigger false alarms.
 
@@ -125,8 +125,8 @@ Obvious placeholders (for example, values containing `example`, `changeme`, `you
 
 The guard asks before continuing.
 
-- **Unnecessary or generated files:** inside `node_modules/`, `bower_components/`, `dist/`, `build/`, `out/`, `coverage/`, `.next/`, `.nuxt/`, `.output/`, `.svelte-kit/`, `.cache/`, `.parcel-cache/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `__pycache__/`, `.tox/`, `.venv/`, `venv/`, or `target/`; OS metadata such as `.DS_Store`, `Thumbs.db`, and `desktop.ini`; logs, temporary files, backups, editor swap files, `.tsbuildinfo`, and compiled Python files.
-- **Large files:** anything over 1 MB. Files between 1 MB and 2 MB are also content-scanned. Files over 2 MB are flagged as large, but their contents are **not** scanned.
+- **Unnecessary or generated files:** inside `node_modules/`, `bower_components/`, `dist/`, `build/`, `out/`, `coverage/`, `.next/`, `.nuxt/`, `.output/`, `.svelte-kit/`, `.cache/`, `.parcel-cache/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `__pycache__/`, `.tox/`, `.venv/`, `venv/`, or `target/`; OS metadata such as `.DS_Store`, `Thumbs.db`, and `desktop.ini`; logs, temporary files, backups, editor swap files, `.tsbuildinfo`, and compiled Python files. Their contents are still scanned, so a staged `node_modules/` or log file containing a token becomes a `STOP`.
+- **Large files:** anything over 1 MB. They are still scanned for secrets, including very large and binary files. If no secret is found, the file stays a `CHECK` warning so you can review it manually or answer `y` to commit anyway.
 - **Ambiguous secrets in file contents:** assignments such as `password = "..."`, `API_KEY=...`, or `token: "..."`, and database URLs containing a password. These are often legitimate code or documentation, so they ask instead of stopping. Obvious placeholders and references such as `process.env.API_KEY` are ignored.
 
 Deleting a sensitive file is allowed, because removing it from the commit cannot leak its contents.
@@ -185,11 +185,12 @@ $env:COMMIT_GUARD_ANSWER = "y"; git commit -m "message"; Remove-Item Env:COMMIT_
 - `setup.cmd` - Windows setup launcher
 - `tools/commit-guard.test.js` - automated tests
 - `.gitattributes` - keeps the hook script's line endings correct on Windows
+- `.gitignore` - keeps local secrets, generated folders, and logs out of Git
 
 ## Limits
 
-- This is a pattern-based warning tool, not a complete secret scanner. It can miss unusual secrets and can occasionally flag harmless text.
+- This is a pattern-based warning tool, not a complete secret scanner. It can miss unusual secret formats, encoded or split secrets, encrypted files, and secrets inside compressed archives, and it can occasionally flag harmless text.
 - It checks the current commit, not secrets already in Git history.
-- File contents above 2 MB are not scanned.
-- Files already flagged by name (for example, `.env` or files inside `node_modules/`) are not also content-scanned, because they are already stopped or need confirmation.
+- Very large files take longer to check, but their contents are still scanned in chunks for high-confidence secret patterns.
+- Files already stopped by name (for example, `.env` or private keys) are not content-scanned because the commit is already blocked. Junk and large files are still content-scanned; only high-confidence content patterns cause a `STOP`.
 - A hook runs only for the repository where `setup.cmd` was run, and `git commit --no-verify` bypasses it.

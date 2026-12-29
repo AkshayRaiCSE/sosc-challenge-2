@@ -1,12 +1,15 @@
 'use strict';
 
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 
 const LARGE_FILE_BYTES = 1024 * 1024; // 1 MB
-const MAX_SCAN_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_STAGED_SHOWN = 40;
 const MAX_GROUP_SHOWN = 6;
+// Long lines (for example minified files or binary data) are scanned in
+// windows. The overlap keeps a secret that crosses a window boundary visible.
+const SCAN_WINDOW_CHARS = 64 * 1024;
+const SCAN_OVERLAP_CHARS = 4096;
 
 const GROUPS = [
   { name: 'Sensitive files', level: 'stop' },
@@ -100,13 +103,21 @@ function normalizePath(filePath) {
   return filePath.replace(/\\/g, '/');
 }
 
+function isEnvironmentFilename(base) {
+  const match = /(?:^|\.)env(?:\.|$)/.exec(base);
+  if (!match) return false;
+
+  const afterEnv = base.slice(match.index + match[0].length);
+  return !(match[0].endsWith('.') && ENV_TEMPLATE_SUFFIXES.has(afterEnv));
+}
+
 function classifyFilename(filePath) {
   const normalized = normalizePath(filePath);
   const lower = normalized.toLowerCase();
   const parts = lower.split('/');
   const base = parts[parts.length - 1];
 
-  if (base === '.env' || (base.startsWith('.env.') && !ENV_TEMPLATE_SUFFIXES.has(base.slice(5)))) {
+  if (isEnvironmentFilename(base)) {
     return [{
       level: 'stop',
       group: 'Sensitive files',
@@ -314,44 +325,39 @@ function isPlaceholderSecretValue(value, { codeReference = true } = {}) {
   return false;
 }
 
-function scanText(text) {
-  const stopHits = new Map();
-  const checkHits = new Map();
-  const lines = text.split(/\r\n|\n|\r/);
+function scanLineInto(line, lineNumber, stopHits, checkHits) {
+  if (!line) return;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
+  for (const rule of STOP_CONTENT_RULES) {
+    if (stopHits.has(rule.id)) continue;
+    const match = line.match(rule.regex);
+    if (!match) continue;
+    if (isPlaceholderSecretValue(match[0], { codeReference: false })) continue;
+    stopHits.set(rule.id, { line: lineNumber, message: rule.message });
+  }
 
-    for (const rule of STOP_CONTENT_RULES) {
-      if (stopHits.has(rule.id)) continue;
-      const match = line.match(rule.regex);
-      if (!match) continue;
-      if (isPlaceholderSecretValue(match[0], { codeReference: false })) continue;
-      stopHits.set(rule.id, { line: i + 1, message: rule.message });
-    }
-
-    if (!checkHits.has('generic-assignment')) {
-      const match = line.match(GENERIC_ASSIGNMENT);
-      if (match && !isPlaceholderSecretValue(match[4])) {
-        checkHits.set('generic-assignment', {
-          line: i + 1,
-          message: 'possible hard-coded password or API key; confirm it is not a real secret',
-        });
-      }
-    }
-
-    if (!checkHits.has('database-url')) {
-      const match = line.match(DATABASE_URL);
-      if (match && !isPlaceholderSecretValue(match[1])) {
-        checkHits.set('database-url', {
-          line: i + 1,
-          message: 'database URL contains a password; confirm it is not a real secret',
-        });
-      }
+  if (!checkHits.has('generic-assignment')) {
+    const match = line.match(GENERIC_ASSIGNMENT);
+    if (match && !isPlaceholderSecretValue(match[4])) {
+      checkHits.set('generic-assignment', {
+        line: lineNumber,
+        message: 'possible hard-coded password or API key; confirm it is not a real secret',
+      });
     }
   }
 
+  if (!checkHits.has('database-url')) {
+    const match = line.match(DATABASE_URL);
+    if (match && !isPlaceholderSecretValue(match[1])) {
+      checkHits.set('database-url', {
+        line: lineNumber,
+        message: 'database URL contains a password; confirm it is not a real secret',
+      });
+    }
+  }
+}
+
+function findingsFromHits(stopHits, checkHits) {
   const findings = [];
   for (const [id, hit] of stopHits) {
     findings.push({
@@ -374,20 +380,119 @@ function scanText(text) {
   return findings;
 }
 
-function decodeText(buffer) {
-  if (buffer.length >= 2) {
-    if (buffer[0] === 0xff && buffer[1] === 0xfe) {
-      return new TextDecoder('utf-16le').decode(buffer.subarray(2));
+function scanText(text) {
+  const stopHits = new Map();
+  const checkHits = new Map();
+  const lines = text.split(/\r\n|\n|\r/);
+
+  for (let i = 0; i < lines.length; i++) {
+    scanLineInto(lines[i], i + 1, stopHits, checkHits);
+  }
+  return findingsFromHits(stopHits, checkHits);
+}
+
+function createTextScanner({
+  maxWindow = SCAN_WINDOW_CHARS,
+  overlap = SCAN_OVERLAP_CHARS,
+} = {}) {
+  const stopHits = new Map();
+  const checkHits = new Map();
+  let pending = '';
+  let lineNumber = 1;
+  let ended = false;
+
+  function write(text) {
+    if (ended) throw new Error('Text scanner was already closed');
+    if (!text) return;
+
+    pending += text;
+    let start = 0;
+
+    for (let i = 0; i < pending.length; i++) {
+      const code = pending.charCodeAt(i);
+      if (code === 10) { // \n
+        scanLineInto(pending.slice(start, i), lineNumber, stopHits, checkHits);
+        lineNumber++;
+        start = i + 1;
+      } else if (code === 13) { // \r
+        // Wait for the next chunk so a \r\n pair split across chunks counts
+        // as one line break.
+        if (i + 1 === pending.length) break;
+        scanLineInto(pending.slice(start, i), lineNumber, stopHits, checkHits);
+        lineNumber++;
+        if (pending.charCodeAt(i + 1) === 10) i++;
+        start = i + 1;
+      }
     }
-    if (buffer[0] === 0xfe && buffer[1] === 0xff) {
-      return new TextDecoder('utf-16be').decode(buffer.subarray(2));
+
+    pending = pending.slice(start);
+
+    while (pending.length > maxWindow) {
+      scanLineInto(pending, lineNumber, stopHits, checkHits);
+      pending = pending.slice(-overlap);
     }
   }
 
-  const sample = buffer.subarray(0, Math.min(buffer.length, 8192));
-  if (sample.includes(0)) return null; // binary file
+  function end() {
+    if (ended) return findingsFromHits(stopHits, checkHits);
+    ended = true;
 
-  return new TextDecoder('utf-8').decode(buffer);
+    if (pending.length > 0) {
+      const finalLine = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
+      scanLineInto(finalLine, lineNumber, stopHits, checkHits);
+      pending = '';
+    }
+    return findingsFromHits(stopHits, checkHits);
+  }
+
+  return { write, end };
+}
+
+function createByteScanner(options = {}) {
+  const scanner = createTextScanner(options);
+  let decoder = null;
+  let header = Buffer.alloc(0);
+
+  function startDecoder() {
+    let bytes = header;
+    let encoding = 'utf-8';
+
+    if (bytes.length >= 2) {
+      if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+        encoding = 'utf-16le';
+        bytes = bytes.subarray(2);
+      } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+        encoding = 'utf-16be';
+        bytes = bytes.subarray(2);
+      }
+    }
+
+    decoder = new TextDecoder(encoding);
+    header = Buffer.alloc(0);
+    if (bytes.length > 0) scanner.write(decoder.decode(bytes, { stream: true }));
+  }
+
+  function write(chunk) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+
+    if (!decoder) {
+      header = Buffer.concat([header, buffer]);
+      if (header.length < 2) return;
+      startDecoder();
+      return;
+    }
+
+    scanner.write(decoder.decode(buffer, { stream: true }));
+  }
+
+  function end() {
+    if (!decoder) startDecoder();
+    const tail = decoder.decode();
+    if (tail) scanner.write(tail);
+    return scanner.end();
+  }
+
+  return { write, end };
 }
 
 // ---------------------------------------------------------------------------
@@ -453,14 +558,61 @@ function getBlobSize(root, oid) {
   return size;
 }
 
-function getBlob(root, oid) {
-  const result = runGit(['cat-file', 'blob', oid], root, 'buffer');
-  if (result.error) throw new Error(`Could not run git: ${result.error.message}`);
-  if (result.status !== 0) {
-    const detail = result.stderr.toString('utf8').trim();
-    throw new Error(detail || 'Could not read a staged file');
-  }
-  return result.stdout;
+function scanBlob(root, oid) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['cat-file', 'blob', oid], {
+      cwd: root,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const scanner = createByteScanner();
+    let stderr = '';
+    let scanError = null;
+    let settled = false;
+
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    }
+
+    child.stdout.on('data', (chunk) => {
+      if (scanError) return;
+      try {
+        scanner.write(chunk);
+      } catch (error) {
+        scanError = error;
+        child.kill();
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 8192) stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (error) => {
+      fail(new Error(`Could not run git: ${error.message}`));
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      if (scanError) {
+        fail(scanError);
+        return;
+      }
+      if (code !== 0) {
+        fail(new Error(stderr.trim() || 'Could not read a staged file'));
+        return;
+      }
+      try {
+        const findings = scanner.end();
+        settled = true;
+        resolve(findings);
+      } catch (error) {
+        fail(error);
+      }
+    });
+  });
 }
 
 function splitNulList(raw) {
@@ -489,41 +641,36 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
-function auditStagedFiles(root, stagedFiles, indexEntries) {
+async function auditStagedFiles(root, stagedFiles, indexEntries) {
   const findings = [];
 
   for (const item of stagedFiles) {
     if (item.status === 'D') continue; // deleting a file cannot leak its contents
 
     const nameFindings = classifyFilename(item.path);
-    if (nameFindings.length > 0) {
-      // The file is already blocked or needs confirmation, so there is no need
-      // to scan its contents or report its size as well.
-      findings.push(...nameFindings);
-      continue;
-    }
+    findings.push(...nameFindings);
+
+    // A STOP by name (for example .env or a private key) already blocks the
+    // commit, so there is no need to read its contents. CHECK findings such as
+    // junk files must still be content-scanned so a secret cannot hide inside.
+    if (nameFindings.some((finding) => finding.level === 'stop')) continue;
 
     const entry = indexEntries.get(item.path);
     if (!entry || entry.mode === '160000') continue; // unmerged path or submodule
 
     const size = getBlobSize(root, entry.oid);
-    const withinScanLimit = size <= MAX_SCAN_BYTES;
-
     if (size > LARGE_FILE_BYTES) {
       findings.push({
         level: 'check',
         group: 'Large files',
         file: item.path,
-        message: `large file (${formatBytes(size)})${withinScanLimit ? '' : '; contents were not scanned'}`,
+        message: `large file (${formatBytes(size)}); manual check recommended`,
       });
     }
 
-    if (!withinScanLimit) continue;
-
-    const text = decodeText(getBlob(root, entry.oid));
-    if (text === null) continue; // binary file
-
-    for (const finding of scanText(text)) {
+    // Stream every file, regardless of its size, name, or whether it is binary.
+    const contentFindings = await scanBlob(root, entry.oid);
+    for (const finding of contentFindings) {
       findings.push({ ...finding, file: item.path });
     }
   }
@@ -723,7 +870,7 @@ STOP findings always stop the commit. CHECK findings ask for confirmation.
 To skip the guard for one commit, run: git commit --no-verify
 `;
 
-function main(argv = process.argv.slice(2), options = {}) {
+async function main(argv = process.argv.slice(2), options = {}) {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(HELP);
     return 0;
@@ -736,7 +883,7 @@ function main(argv = process.argv.slice(2), options = {}) {
 
   if (stagedFiles.length > 0) {
     const indexEntries = getIndexEntries(root);
-    findings = auditStagedFiles(root, stagedFiles, indexEntries);
+    findings = await auditStagedFiles(root, stagedFiles, indexEntries);
   }
 
   const useColor = Boolean(process.stdout.isTTY) && !Object.prototype.hasOwnProperty.call(process.env, 'NO_COLOR');
@@ -784,21 +931,21 @@ function main(argv = process.argv.slice(2), options = {}) {
 }
 
 if (require.main === module) {
-  try {
-    process.exitCode = main();
-  } catch (error) {
+  main().then((code) => {
+    process.exitCode = code;
+  }).catch((error) => {
     process.stderr.write(`Commit guard could not check this commit: ${error.message}\nNothing was committed.\n`);
     process.exitCode = 1;
-  }
+  });
 }
 
 module.exports = {
   LARGE_FILE_BYTES,
-  MAX_SCAN_BYTES,
   classifyFilename,
   isPlaceholderSecretValue,
   scanText,
-  decodeText,
+  createTextScanner,
+  createByteScanner,
   formatBytes,
   sanitizePath,
   renderReport,

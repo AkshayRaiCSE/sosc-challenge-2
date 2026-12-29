@@ -110,6 +110,12 @@ test('classifyFilename flags likely secret files as STOP', () => {
     '.env.local',
     '.env.production',
     'config/.env',
+    'abc.env',
+    'prod.env',
+    'local.env',
+    'prod.env.local',
+    'config/app.env.production',
+    'ABC.ENV',
     '.envrc',
     '.npmrc',
     '.git-credentials',
@@ -132,7 +138,20 @@ test('classifyFilename flags likely secret files as STOP', () => {
 });
 
 test('classifyFilename allows example env files and public keys', () => {
-  for (const file of ['.env.example', '.env.sample', '.env.template', '.env.dist', 'id_rsa.pub', 'notes.txt', 'src/tokenizer.js', 'src/secrets.js']) {
+  for (const file of [
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    '.env.dist',
+    'abc.env.example',
+    'prod.env.sample',
+    'prod.env.template',
+    'prod.env.dist',
+    'id_rsa.pub',
+    'notes.txt',
+    'src/tokenizer.js',
+    'src/secrets.js',
+  ]) {
     assert.deepEqual(guard.classifyFilename(file), [], file);
   }
 });
@@ -239,19 +258,43 @@ test('scanText does not flag ordinary variable names or placeholder URLs', () =>
   assert.deepEqual(guard.scanText(text), []);
 });
 
-test('decodeText reads UTF-8 and UTF-16 text, and skips binary data', () => {
-  const text = 'key = "' + FAKE_GITHUB + '"';
+test('byte scanner finds secrets in UTF-8, UTF-16, and binary data split across chunks', () => {
+  const text = 'key = "' + FAKE_GITHUB + '"\n';
+  const cases = [
+    Buffer.from(text, 'utf8'),
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]),
+    Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]),
+    Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]), Buffer.from(' ' + FAKE_GITHUB + ' ', 'latin1')]),
+  ];
 
-  const utf8 = Buffer.from(text, 'utf8');
-  assert.match(guard.decodeText(utf8), /ghp_/);
+  for (const bytes of cases) {
+    const scanner = guard.createByteScanner();
+    for (let i = 0; i < bytes.length; i += 3) {
+      scanner.write(bytes.subarray(i, i + 3));
+    }
+    const findings = scanner.end();
+    const hit = findings.find((finding) => finding.id === 'github-token');
+    assert.ok(hit, 'expected a GitHub token finding');
+    assert.equal(hit.level, 'stop');
+  }
+});
 
-  const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
-  assert.match(guard.decodeText(utf16le), /ghp_/);
+test('text scanner catches secrets across chunks and long-line windows, and counts CRLF lines', () => {
+  const split = guard.createTextScanner();
+  split.write('first\r');
+  split.write('\nconst x = "' + FAKE_GITHUB.slice(0, 15));
+  split.write(FAKE_GITHUB.slice(15) + '";\r');
+  split.write('\n');
+  const splitHit = split.end().find((finding) => finding.id === 'github-token');
+  assert.ok(splitHit);
+  assert.equal(splitHit.line, 2);
 
-  const utf16be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]);
-  assert.match(guard.decodeText(utf16be), /ghp_/);
-
-  assert.equal(guard.decodeText(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01])), null);
+  const longLine = guard.createTextScanner({ maxWindow: 32, overlap: 16 });
+  longLine.write('x'.repeat(50) + ' "' + FAKE_GITHUB.slice(0, 10));
+  longLine.write(FAKE_GITHUB.slice(10) + '"');
+  const longHit = longLine.end().find((finding) => finding.id === 'github-token');
+  assert.ok(longHit, 'expected a token split across the long-line window boundary');
+  assert.equal(longHit.line, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -387,6 +430,48 @@ test('CHECK findings stop when no terminal is available, cancel on n, and contin
   assert.equal(commitCount(repo), 1);
 });
 
+test('secrets inside junk and binary files still stop the commit when y is set', (t) => {
+  const repo = initRepo(t);
+  write(repo, 'node_modules/pkg/index.js', `module.exports = "${FAKE_GITHUB}";\n`);
+  write(repo, 'debug.log', 'debugging\n');
+  write(
+    repo,
+    'src/__pycache__/app.cpython-312.pyc',
+    Buffer.concat([Buffer.from([0x00, 0x89, 0x50, 0x4e, 0x47]), Buffer.from(' ' + FAKE_GITHUB + ' ', 'latin1')]),
+  );
+  gitOk(repo, ['add', 'node_modules/pkg/index.js', 'debug.log', 'src/__pycache__/app.cpython-312.pyc']);
+  useGuardHook(repo);
+
+  const result = commit(repo, 'with junk and secrets', { env: { COMMIT_GUARD_ANSWER: 'y' } });
+  const output = combined(result);
+
+  assert.notEqual(result.status, 0);
+  assert.match(output, /STOP  Secrets in file contents/);
+  assert.match(output, /node_modules\/pkg\/index\.js:1 - looks like a GitHub token/);
+  assert.match(output, /src\/__pycache__\/app\.cpython-312\.pyc(?::\d+)? - looks like a GitHub token/);
+  assert.match(output, /CHECK Unnecessary or generated files/);
+  assert.match(output, /debug\.log - log file/);
+  assert.ok(!/Commit anyway\?/.test(output), 'a STOP finding must not offer a y/N prompt');
+  assert.ok(!output.includes(FAKE_GITHUB), 'the token itself must never be printed');
+  assert.equal(commitCount(repo), 0);
+});
+
+test('other environment file names such as abc.env stop the commit', (t) => {
+  const repo = initRepo(t);
+  write(repo, 'abc.env', 'APP_MODE=local\n');
+  gitOk(repo, ['add', 'abc.env']);
+  useGuardHook(repo);
+
+  const result = commit(repo, 'add abc.env');
+  const output = combined(result);
+
+  assert.notEqual(result.status, 0);
+  assert.match(output, /STOP  Sensitive files/);
+  assert.match(output, /abc\.env - environment file may contain secrets/);
+  assert.match(output, /Commit stopped\. Nothing was committed\./);
+  assert.equal(commitCount(repo), 0);
+});
+
 test('normal staged files are listed, and unstaged edits and untracked files are reported as not included', (t) => {
   const repo = initRepo(t);
   write(repo, 'README.md', '# Original\n');
@@ -440,21 +525,41 @@ test('an ambiguous hard-coded password is a CHECK finding at its line number', (
   assert.ok(!output.includes('hunter2hunter2'), 'the password value must not be printed');
 });
 
-test('large files are CHECK findings, and files over the scan limit say their contents were not scanned', (t) => {
+test('large files are CHECK warnings, but secrets inside them still STOP even when y is set', (t) => {
   const repo = initRepo(t);
-  write(repo, 'big.bin', 'a'.repeat(guard.LARGE_FILE_BYTES + 10));
-  write(repo, 'huge.txt', ' '.repeat(guard.MAX_SCAN_BYTES + 10) + FAKE_GITHUB);
+  const twoMB = 2 * 1024 * 1024;
+  write(repo, 'big.bin', 'a'.repeat(twoMB + 10));
+  write(repo, 'huge.txt', ' '.repeat(twoMB + 10) + FAKE_GITHUB);
   gitOk(repo, ['add', 'big.bin', 'huge.txt']);
 
-  const result = runGuard(repo, { env: { COMMIT_GUARD_ANSWER: 'n' } });
+  const result = runGuard(repo, { env: { COMMIT_GUARD_ANSWER: 'y' } });
   const output = combined(result);
 
   assert.notEqual(result.status, 0);
+  assert.match(output, /STOP  Secrets in file contents/);
+  assert.match(output, /huge\.txt:1 - looks like a GitHub token/);
   assert.match(output, /CHECK Large files/);
-  assert.match(output, /big\.bin - large file \(1\.0 MB\)/);
-  assert.match(output, /huge\.txt - large file \(2\.0 MB\); contents were not scanned/);
-  assert.ok(!/STOP/.test(output), 'the token past the scan limit is intentionally not scanned');
-  assert.ok(!output.includes(FAKE_GITHUB));
+  assert.match(output, /big\.bin - large file \(2\.0 MB\); manual check recommended/);
+  assert.match(output, /huge\.txt - large file \(2\.0 MB\); manual check recommended/);
+  assert.ok(!/Commit anyway\?/.test(output), 'a STOP finding must not offer a y/N prompt');
+  assert.ok(!output.includes(FAKE_GITHUB), 'the token itself must never be printed');
+});
+
+test('a large file without secrets stays CHECK and can still be committed with y', (t) => {
+  const repo = initRepo(t);
+  write(repo, 'big.txt', 'a'.repeat(2 * 1024 * 1024 + 10));
+  gitOk(repo, ['add', 'big.txt']);
+  useGuardHook(repo);
+
+  const result = commit(repo, 'add big file', { env: { COMMIT_GUARD_ANSWER: 'y' } });
+  const output = combined(result);
+
+  assert.equal(result.status, 0, output);
+  assert.match(output, /CHECK Large files/);
+  assert.match(output, /big\.txt - large file \(2\.0 MB\); manual check recommended/);
+  assert.match(output, /Commit anyway\? \[y\/N\] y \(from COMMIT_GUARD_ANSWER\)/);
+  assert.match(output, /Warnings accepted\. Continuing commit\./);
+  assert.equal(commitCount(repo), 1);
 });
 
 test('files with spaces and non-ASCII names are handled correctly', (t) => {
